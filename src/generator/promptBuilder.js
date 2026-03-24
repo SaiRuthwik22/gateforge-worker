@@ -222,6 +222,12 @@ QUESTION TYPE DISTRIBUTION FOR THIS BATCH:
 DIFFICULTY MIX: Include a mix of easy, medium, and hard questions appropriate for GATE CS level.
 ${diagramInstruction}
 
+CREATIVITY AND VARIETY RULES (CRITICAL):
+- DO NOT rely on standard textbook examples or repetitive templates. Invent highly creative and distinct scenarios.
+- Ensure high variance in question structures (mix theoretical statements, mathematical derivations, word problems, and code tracing).
+- Use diverse and unique entity names, randomized numeric values, and test specific edge cases.
+- DO NOT repeat question concepts or patterns from previous batches or sets. Every cycle must feel entirely fresh and unpredictable.
+
 CRITICAL FORMAT RULES:
 - set_number must be ${setNumber}
 - subject must be "${subject.code}"
