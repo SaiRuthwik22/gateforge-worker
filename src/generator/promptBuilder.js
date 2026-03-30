@@ -7,159 +7,104 @@ CRITICAL — JSON OUTPUT RULES (read before generating):
 1. OUTPUT FORMAT
    - Return ONLY a raw JSON array. No markdown, no backticks, no \`\`\`json fences, no preamble.
    - Start your response with [ and end with ]. Nothing before or after.
+   - Use only ASCII characters in all string values where possible.
+   - Escape all backslashes: use \\\\ instead of \\.
 
 2. STRING VALUES — FORBIDDEN characters and patterns
    a) Never use a raw (unescaped) newline inside a string value.
-      Wrong : "question_text": "line one
-                                line two"
       Correct: "question_text": "line one\\nline two"
-
+   
    b) Never use an unescaped double quote inside a string value.
-      Wrong : "question_text": "Run printf("hello")"
       Correct: "question_text": "Run printf(\\"hello\\")"
 
-   c) Never use a lone backslash. Every \\ must be doubled.
-      Wrong : "explanation": "Use \\frac{a}{b}"
-      Correct: "explanation": "Use \\\\frac{a}{b}"
-      Better : avoid LaTeX backslash notation entirely — use Unicode or words instead.
+   c) NEVER use raw curly braces {} inside a string value unless it is code or grammar.
+      For sets, write: "the set (a, b, c)" or "the set consisting of a, b, c" instead of "{a, b, c}".
+      If braces are absolutely needed (e.g., C code), ensure they are within a valid JSON string.
 
    d) No trailing commas in objects or arrays.
-      Wrong : {"A": "option", "B": "option",}
-      Correct: {"A": "option", "B": "option"}
 
 3. MATHEMATICAL NOTATION — use these conventions consistently
 
    BOOLEAN / DIGITAL LOGIC:
    - Complement of A → write A' (apostrophe), NOT Ā, NOT Ā (combining overline)
-   - AND: use · or just concatenation (AB), OR: use +, XOR: use ⊕
-   - Example: F = A'B + AB'C is correct. F = ĀB + AB̄C is wrong.
+   - AND: use · or concatenation (AB), OR: use +, XOR: use ⊕
+   - Example: F = A'B + AB'C is correct.
 
    LOGIC / DISCRETE MATH:
-   - Use Unicode symbols directly: ∧ ∨ ¬ → ↔ ∀ ∃ ∈ ∉ ⊆ ⊂ ∩ ∪ ∅
-   - These are safe in JSON strings. Do NOT use LaTeX (\\land, \\lor, \\neg etc.)
+   - Avoid complex symbols if they cause parsing issues.
+   - Use unicode escape for special chars if needed: \\u2200 (∀), \\u2203 (∃), \\u2208 (∈), \\u2286 (⊆).
+   - Better: write out AND, OR, NOT, IMPLIES in text if symbols seem problematic.
+   - Superscripts: write "2^n" not "2ⁿ".
 
    THEORY OF COMPUTATION:
-   - Transition functions: write as delta(q0, a) = q1 or δ(q0, a) = q1
-   - Arrow in productions: use -> (ASCII), not → (Unicode arrow U+2192)
-   - Example: S -> aSb | ε  (ε is fine as Unicode)
+   - Transition functions: write as delta(q0, a) = q1 or δ(q0, a) = q1.
+   - Regex: write (a or b)* abb — NOT (a|b)*abb (pipe can be misinterpreted).
+   - States: q0, q1, q2 (no subscript unicode).
 
-   COMPILER DESIGN:
-   - Grammar rules: E -> E + T | T  (ASCII arrow, pipe separator)
-   - FIRST/FOLLOW sets: FIRST(E) = {id, (}  (curly braces are fine in JSON string values)
-   - Do NOT use → (Unicode) for grammar productions — use ASCII ->
-
-   ALGORITHMS / DATA STRUCTURES:
-   - Recurrence relations: T(n) = 2T(n/2) + n  (plain ASCII, safe)
-   - Array initialisers in question text: write as "arr = [1, 2, 3]" not C syntax
-   - Big-O: O(n log n), Θ(n²), Ω(n)  — Unicode superscripts OK
-
-   PROGRAMMING — C CODE:
-   - If a question contains C code, put the entire code block in the question_text as a single line using \\n for line breaks.
-   - Escape all double quotes inside C code: printf(\\"hello\\") not printf("hello")
-   - Example:
-     "question_text": "What is the output?\\n\\nint main() {\\n  printf(\\"Hello\\");\\n  return 0;\\n}"
-   - Avoid #include with quoted headers if possible; use angle brackets: #include <stdio.h>
-
-   SQL / DBMS:
-   - Use single quotes for SQL string literals: WHERE name = 'Alice'  NOT "Alice"
-   - Relational algebra: use π σ ⋈ ÷ ρ (Unicode, safe)
-   - Functional dependencies: A -> BC  (ASCII arrow, NOT →)
-
-   COMPUTER ORGANISATION:
-   - Register transfer: use <- for assignment: R1 <- R2 + R3  (ASCII, not ←)
-   - IEEE 754: write exponent as ^: 1.mantissa × 2^(exp-127)
-   - Hex/binary: 0xFF, 0b1010 (safe as-is)
-
-   COMPUTER NETWORKS:
-   - IP notation: 192.168.1.0/24  (safe)
-   - Do NOT embed markdown tables inside string values
-
-   LINEAR ALGEBRA / CALCULUS:
-   - Matrices: describe as "the matrix [[1,2],[3,4]]" or use words
-   - Summation: use ∑ (Unicode), not \\sum
-   - Integration: use ∫ (Unicode), not \\int
-   - Square root: √ (Unicode), not \\sqrt
-   - Fractions: write as (a/b) or "a divided by b", not \\frac{a}{b}
+   LINEAR ALGEBRA / CALCULUS / ENG MATHS:
+   - Summation: use ∑ (Unicode) or "sum from i=1 to n".
+   - Fractions: write as (a/b).
+   - Matrices: describe as "a 2x2 matrix with elements...".
 
 4. OPTIONS FIELD
-   - Must always be a JSON object with exactly 4 keys: "A", "B", "C", "D"
-   - For NAT question types, set "options": null
-   - All option values must be strings, even if the answer is a number.
-   - Example: {"A": "O(n)", "B": "O(n log n)", "C": "O(n²)", "D": "O(1)"}
-
-5. EXPLANATION FIELD
-   - Plain text only. No markdown formatting (no **, no *, no #).
-   - Use \\n for line breaks if needed.
-   - Max 3 sentences.
-
-6. METADATA RULES
-   - Include "key_refs": An array of 1-3 short string references (e.g., standard textbooks like "Cormen et al. Chapter 4")
-   - Include "youtube_queries": An array of 1-2 string search queries for YouTube tutorials exactly matching this concept
-   - Include "needs_image": boolean if question has diagrams, tables, heavy matrix notation, code blocks etc.
-   - Include "image_html": self-contained HTML string if needs_image is true (else null)
+   - Must always be a JSON object with exactly 4 keys: "A", "B", "C", "D".
+   - Set "options": null for NAT types.
 `;
 
 const SUBJECT_EXTRA_RULES = {
   DL: `
 DIGITAL LOGIC SPECIFIC:
-- Always write complements as A' B' C' (apostrophe notation)
-- SOP/POS forms: F = AB' + A'B is correct
-- Karnaugh map descriptions: describe groupings in text, no table syntax
-- Truth table: describe in question_text as text rows, not markdown tables
+- Always write complements as A' B' C' (apostrophe notation).
+- SOP/POS forms: F = AB' + A'B is correct.
 `,
   TOC: `
-TOC SPECIFIC:
-- DFA/NFA transitions: delta(state, symbol) = state or as a table described in text
-- Grammar: always ASCII arrow ->  never Unicode ->
-- Language descriptions: use set-builder notation with words if symbols are ambiguous
-- Turing machine: describe tape contents as "tape: [a, b, b, a]" (array notation)
+THEORY OF COMPUTATION SPECIFIC:
+- Write regex as plain text: (a or b)* abb — NOT (a|b)*abb (pipe | breaks JSON parsing).
+- Transition functions: write "delta(q0, a) = q1" not "δ(q0,a)=q1".
+- States: q0, q1, q2 (no subscript unicode).
+- NEVER use curly braces { } inside string values.
+- No LaTeX. No markdown. No raw symbols.
 `,
   ALGO: `
 ALGORITHMS SPECIFIC:
-- Pseudocode in questions: use \\n for line breaks, no raw newlines
-- Array contents in code: write as "arr = {1, 2, 3}" — curly braces fine inside JSON strings
-- If a question shows code with string literals, escape inner double quotes with \\"
-- Recurrence: T(n) = 2T(n/2) + Θ(n) — this notation is safe
+- Pseudocode in questions: use \\n for line breaks.
+- Array contents: write as "arr = {1, 2, 3}" — but ensure it doesn't break JSON.
 `,
   PROG: `
 C PROGRAMMING SPECIFIC:
-- ALL double quotes inside C code MUST be escaped as \\"
-- printf(\\"format\\") scanf(\\"format\\") — mandatory escaping
-- String literals in code: char *s = \\"hello\\" — escaped
-- #include: prefer angle bracket form: #include <stdio.h>
-- Multiline code: use \\n between lines, NEVER a real newline inside the JSON string
-- Pointer syntax: int *p is fine, no escaping needed
+- ALL double quotes inside C code MUST be escaped as \\".
+- Multiline code: use \\n between lines.
 `,
   DBMS: `
 DBMS SPECIFIC:
-- SQL string literals: single quotes only — WHERE city = 'Delhi'
-- Never use double quotes for SQL strings
-- Relational algebra symbols: π σ ⋈ ÷ ρ — all safe Unicode
-- FD notation: A -> BC  (ASCII arrow)
-- Normalisation: write as "1NF", "2NF", "BCNF" — plain text
+- SQL string literals: single quotes only — WHERE city = 'Delhi'.
+- Relational algebra symbols: π σ ⋈ ÷ ρ — safe Unicode.
 `,
   CD: `
 COMPILER DESIGN SPECIFIC:
-- Grammar rules: ALWAYS use ASCII -> not Unicode ->
-- ε (epsilon) for empty production is fine: S -> ε
-- FIRST/FOLLOW: FIRST(E) = {id, (, ε} — curly braces fine in strings
-- Parse table descriptions: describe in text, no markdown table syntax inside JSON strings
-- Ambiguity: describe grammar rules as text lines separated by \\n
+- Grammar rules: ALWAYS use ASCII -> not Unicode arrow.
+- FIRST/FOLLOW: FIRST(E) = (id, (, epsilon) — use parentheses instead of curly braces for sets if possible.
 `,
   DM: `
 DISCRETE MATH SPECIFIC:
-- Logic symbols ∧ ∨ ¬ → ↔ ∀ ∃ are all fine as Unicode in strings
-- Set notation ∈ ∉ ⊆ ⊂ ∩ ∪ ∅ — all fine
-- Proof steps: separate with \\n, not raw newlines
-- Combinatorics: C(n,r) or ⁿCᵣ notation — both fine
-- Graph notation: G = (V, E) — safe
+- Logic: write AND, OR, NOT, IMPLIES instead of symbols if they cause issues.
+- Sets: write "the set containing a, b, c" OR use (a, b, c) with parens.
+- NEVER use raw curly braces { } inside string values.
+- Use unicode escape for symbols: \\u2200 (∀), \\u2203 (∃), \\u2208 (∈).
+`,
+  EngMaths: `
+ENGINEERING MATHEMATICS SPECIFIC:
+- Write math as plain text: "x^2 + 3x + 2" not "x² + 3x + 2".
+- Fractions: write "(a/b)" not unicode fraction chars.
+- Matrices: describe as "a 2x2 matrix with elements...".
+- No LaTeX. No markdown symbols.
 `,
 };
 
 const QUESTION_SCHEMA = `
 Each question must be a JSON object with EXACTLY these fields:
 {
-  "set_number":    <integer 1-5>,
+  "set_number":    <integer 1-2>,
   "subject":       <string — exact subject code>,
   "topic":         <string>,
   "subtopic":      <string>,

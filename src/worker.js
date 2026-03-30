@@ -14,6 +14,7 @@ import {
 import { invalidateSetCache, seedSetCache } from './cache/redis.js';
 import { getState, setState, calculateNextPublishAt } from './state.js';
 import prisma from './db/prisma.js';
+import { getTotalSets, getDeferPublishToSchedule } from './config/runtime.js';
 
 const BATCH_SIZE = parseInt(process.env.QUESTIONS_PER_BATCH || '5', 10);
 
@@ -23,7 +24,7 @@ const BATCH_SIZE = parseInt(process.env.QUESTIONS_PER_BATCH || '5', 10);
 export async function runGenerationCycle() {
   try {
     // Determine which set to generate
-    const totalSets = parseInt(process.env.TOTAL_SETS || '5', 10);
+    const totalSets = getTotalSets();
     const setNumber = await getNextSetNumber(totalSets);
 
     console.log(`\n${'═'.repeat(60)}`);
@@ -52,67 +53,87 @@ export async function runGenerationCycle() {
       const numBatches = Math.ceil(subject.questionsPerSet / BATCH_SIZE);
 
       for (let batchIdx = 0; batchIdx < numBatches; batchIdx++) {
-        // Calculate what this batch needs
-        const distribution = calculateBatchDistribution(subject, batchIdx, BATCH_SIZE);
+        let batchSuccess = false;
+        const MAX_BATCH_RETRIES = 2; // Total 3 attempts (1 original + 2 retries)
 
-        // Build the prompt
-        const { systemInstruction, prompt } = buildPrompt({
-          setNumber,
-          subject,
-          batchIndex: batchIdx,
-          questionsNeeded: distribution.questionsNeeded,
-          marksDistribution: distribution.marksDistribution,
-          typeDistribution: distribution.typeDistribution,
-          modelName: subject.model
-        });
-
-        // Call Gemini
-        setState('GENERATING', { currentSubject: `${subject.code} batch ${batchIdx + 1}/${numBatches}` });
-
-        const result = await callGemini(systemInstruction, prompt, subject.model);
-
-        if (!result.success) {
-          console.error(`[Worker] Gemini call failed for ${subject.code} batch ${batchIdx + 1}:`, result.error);
-
-          // If ALL 3 API keys are quota-exhausted → stop everything
-          if (result.error === ALL_KEYS_QUOTA_EXHAUSTED) {
-            console.log('[Worker] ✗ All 3 API keys quota-exhausted. Stopping all API calls.');
-            setState('HOLDING', {
-              error: 'All API keys quota-exhausted. Will retry next day.',
-              questionsStaged: totalGenerated
-            });
-            calculateNextPublishAt();
-            return { success: false, totalGenerated, reason: 'all_keys_quota_exhausted' };
+        for (let attempt = 0; attempt <= MAX_BATCH_RETRIES; attempt++) {
+          if (attempt > 0) {
+            console.log(`[Worker] Retrying ${subject.code} batch ${batchIdx + 1} (Retry ${attempt}/${MAX_BATCH_RETRIES})...`);
+            await new Promise(resolve => setTimeout(resolve, 5000)); // 5s delay
           }
-          continue; // Skip this batch on other errors
+
+          // Calculate what this batch needs
+          const distribution = calculateBatchDistribution(subject, batchIdx, BATCH_SIZE);
+
+          // Build the prompt
+          const { systemInstruction, prompt } = buildPrompt({
+            setNumber,
+            subject,
+            batchIndex: batchIdx,
+            questionsNeeded: distribution.questionsNeeded,
+            marksDistribution: distribution.marksDistribution,
+            typeDistribution: distribution.typeDistribution,
+            modelName: subject.model
+          });
+
+          // Call Gemini
+          setState('GENERATING', { 
+            currentSubject: `${subject.code} batch ${batchIdx + 1}/${numBatches}${attempt > 0 ? ` (Retry ${attempt})` : ''}` 
+          });
+
+          const result = await callGemini(systemInstruction, prompt, subject.model, subject.code);
+
+          if (!result.success) {
+            console.error(`[Worker] Gemini call failed for ${subject.code} batch ${batchIdx + 1}:`, result.error);
+
+            // If ALL 3 API keys are quota-exhausted → stop everything (no retries)
+            if (result.error === ALL_KEYS_QUOTA_EXHAUSTED) {
+              console.log('[Worker] ✗ All 3 API keys quota-exhausted. Stopping all API calls.');
+              setState('HOLDING', {
+                error: 'All API keys quota-exhausted. Will retry next day.',
+                questionsStaged: totalGenerated
+              });
+              calculateNextPublishAt();
+              return { success: false, totalGenerated, reason: 'all_keys_quota_exhausted' };
+            }
+            
+            // For other errors, continue to next retry attempt
+            continue; 
+          }
+
+          // Validate the response
+          setState('VALIDATING', { currentSubject: subject.code });
+
+          const validation = validateBatch(result.data, {
+            setNumber,
+            subjectCode: subject.code,
+            modelName: result.modelUsed
+          });
+
+          if (!validation.valid) {
+            console.error(`[Worker] Validation failed for ${subject.code} batch ${batchIdx + 1} (Attempt ${attempt + 1}):`, validation.errors);
+            continue; // Continue to next retry attempt
+          }
+
+          if (validation.errors.length > 0) {
+            console.warn(`[Worker] Partial validation issues:`, validation.errors);
+          }
+
+          // Insert validated questions to staging
+          await insertStagedQuestions(validation.data);
+          subjectGenerated += validation.data.length;
+          totalGenerated += validation.data.length;
+
+          setState('GENERATING', { questionsStaged: totalGenerated });
+
+          console.log(`[Worker] ✓ ${subject.code} batch ${batchIdx + 1}: ${validation.data.length} questions staged (total: ${totalGenerated})`);
+          batchSuccess = true;
+          break; // Exit retry loop
         }
 
-        // Validate the response
-        setState('VALIDATING', { currentSubject: subject.code });
-
-        const validation = validateBatch(result.data, {
-          setNumber,
-          subjectCode: subject.code,
-          modelName: result.modelUsed
-        });
-
-        if (!validation.valid) {
-          console.error(`[Worker] Validation failed for ${subject.code} batch ${batchIdx + 1}:`, validation.errors);
-          continue;
+        if (!batchSuccess) {
+          console.error(`[Worker] ✗ Failed to generate ${subject.code} batch ${batchIdx + 1} after ${MAX_BATCH_RETRIES + 1} attempts.`);
         }
-
-        if (validation.errors.length > 0) {
-          console.warn(`[Worker] Partial validation issues:`, validation.errors);
-        }
-
-        // Insert validated questions to staging
-        await insertStagedQuestions(validation.data);
-        subjectGenerated += validation.data.length;
-        totalGenerated += validation.data.length;
-
-        setState('GENERATING', { questionsStaged: totalGenerated });
-
-        console.log(`[Worker] ✓ ${subject.code} batch ${batchIdx + 1}: ${validation.data.length} questions staged (total: ${totalGenerated})`);
       }
 
       // Checkpoint: mark subject job as done or failed
@@ -208,8 +229,17 @@ export async function publishQuestions() {
  * Full worker cycle: generate all sets → publish each → done
  */
 export async function startWorkerLoop() {
-  const totalSets = parseInt(process.env.TOTAL_SETS || '2', 10);
-  console.log(`[Worker] Starting worker — will generate all ${totalSets} sets`);
+  let totalSets = getTotalSets();
+  const deferPublish = getDeferPublishToSchedule();
+  if (deferPublish && totalSets > 1) {
+    console.warn(
+      '[Worker] DEFER_PUBLISH_TO_SCHEDULE with TOTAL_SETS>1 would overwrite in-memory state before earlier sets publish. Using TOTAL_SETS=1 for this run.'
+    );
+    totalSets = 1;
+  }
+  console.log(
+    `[Worker] Starting worker — ${totalSets} set(s); defer scheduled publish=${deferPublish}`
+  );
   setState('IDLE');
 
 
@@ -227,17 +257,31 @@ export async function startWorkerLoop() {
       continue;
     }
 
-    // Auto-publish immediately after generation
-    console.log(`[Worker] Auto-publishing Set ${result.setNumber}...`);
-    const published = await publishQuestions();
-    if (published) {
-      console.log(`[Worker] ✓ Set ${result.setNumber} published. Moving to next set.`);
+    if (deferPublish) {
+      console.log(
+        `[Worker] Set ${result.setNumber} staged — waiting for cron/manual publish (DEFER_PUBLISH_TO_SCHEDULE)`
+      );
     } else {
-      console.log(`[Worker] Set ${result.setNumber} publish failed. Continuing...`);
+      console.log(`[Worker] Auto-publishing Set ${result.setNumber}...`);
+      const published = await publishQuestions();
+      if (published) {
+        console.log(`[Worker] ✓ Set ${result.setNumber} published. Moving to next set.`);
+      } else {
+        console.log(`[Worker] Set ${result.setNumber} publish failed. Continuing...`);
+      }
     }
 
     // Small delay between sets to avoid rate limits
     await new Promise(resolve => setTimeout(resolve, 5000));
+  }
+
+  const final = getState();
+  if (deferPublish && final.current === 'HOLDING' && final.questionsStaged > 0) {
+    console.log(
+      `\n[Worker] ✓ Generation finished; ${final.questionsStaged} question(s) staged for set ${final.currentSetNumber} — awaiting cron/manual publish\n`
+    );
+    calculateNextPublishAt();
+    return;
   }
 
   console.log(`\n[Worker] ✓ All ${totalSets} sets generated and published!`);

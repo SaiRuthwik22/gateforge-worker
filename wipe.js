@@ -3,6 +3,10 @@ import { purgeAllData } from './src/db/jobs.js';
 import { startWorkerLoop } from './src/worker.js';
 
 async function main() {
+  if (process.env.CONFIRM_DB_WIPE !== 'I_UNDERSTAND') {
+    console.error('Refusing wipe: set CONFIRM_DB_WIPE=I_UNDERSTAND');
+    process.exit(1);
+  }
   try {
     console.log("Starting full DB wipe...");
     await purgeAllData();

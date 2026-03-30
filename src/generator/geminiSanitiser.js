@@ -1,174 +1,147 @@
 import { jsonrepair } from 'jsonrepair';
 
-// ─── Step 1: Strip markdown code fences ──────────────────────────────────────
-function stripCodeFence(raw) {
-  return raw
-    .replace(/^```(?:json)?\s*/i, '')
-    .replace(/\s*```\s*$/, '')
-    .trim();
-}
+/**
+ * Hardened sanitiser with subject-specific rules and aggressive recovery
+ * @param {string} raw - Raw output from Gemini
+ * @param {string} subject - Subject code for contextual fixes
+ */
+export function sanitiseGeminiJSON(raw, subject = "") {
+  let text = raw.trim();
 
-// ─── Step 2: Fix lone backslashes ────────────────────────────────────────────
-function fixLoneBackslashes(raw) {
-  let result = '';
-  let inString = false;
-  let i = 0;
+  // Step 1: Strip markdown code fences
+  text = text.replace(/^```json\s*/i, "").replace(/```\s*$/i, "");
+  text = text.replace(/^```\s*/i, "").replace(/```\s*$/i, "");
 
-  while (i < raw.length) {
-    const ch = raw[i];
-
-    if (!inString) {
-      if (ch === '"') inString = true;
-      result += ch;
-      i++;
-      continue;
+  // Step 2: Extract JSON array if buried in text
+  const arrayMatch = text.match(/\[[\s\S]*\]/);
+  if (!arrayMatch) {
+    // Check if it's a single object that might be part of an array
+    const objectMatch = text.match(/\{[\s\S]*\}/);
+    if (objectMatch) {
+      text = `[${objectMatch[0]}]`;
+    } else {
+      throw new Error(`No JSON array or object found for subject: ${subject}`);
     }
-
-    if (ch === '\\') {
-      const next = raw[i + 1];
-      const validEscapes = ['"', '\\', '/', 'b', 'f', 'n', 'r', 't', 'u'];
-      if (next && validEscapes.includes(next)) {
-        result += ch + next;
-        i += 2;
-      } else {
-        result += '\\\\';
-        i++;
-      }
-      continue;
-    }
-
-    if (ch === '"') {
-      let backslashCount = 0;
-      let j = result.length - 1;
-      while (j >= 0 && result[j] === '\\') { backslashCount++; j--; }
-      if (backslashCount % 2 === 0) inString = false;
-    }
-
-    result += ch;
-    i++;
+  } else {
+    text = arrayMatch[0];
   }
 
-  return result;
-}
-
-// ─── Step 3: Fix raw newlines inside JSON string values ───────────────────────
-function fixRawNewlinesInStrings(raw) {
-  let result = '';
-  let inString = false;
-  let i = 0;
-
-  while (i < raw.length) {
-    const ch = raw[i];
-
-    if (!inString) {
-      if (ch === '"') inString = true;
-      result += ch;
-      i++;
-      continue;
-    }
-
-    if (ch === '\\') {
-      result += ch + (raw[i + 1] || '');
-      i += 2;
-      continue;
-    }
-
-    if (ch === '\n' || ch === '\r') {
-      result += ch === '\n' ? '\\n' : '\\r';
-      i++;
-      continue;
-    }
-
-    if (ch === '"') {
-      inString = false;
-    }
-
-    result += ch;
-    i++;
+  // Step 3: Subject-specific pre-processing
+  if (subject === "TOC" || subject === "DM" || subject === "Theory of Computation" || subject === "Discrete Mathematics") {
+    text = fixTOCAndDiscrete(text);
   }
 
-  return result;
-}
+  // Step 4: General symbol cleanup
+  text = generalCleanup(text);
 
-// ─── Step 4: Fix unescaped double quotes inside string values ─────────────────
-function fixUnescapedQuotesInCode(raw) {
-  const codePatterns = [
-    { find: /(?<=:\s*"[^"]*)\bprintf\s*\(\s*"([^"\\]*)"/g, replace: (m, inner) => `printf(\\"${inner}\\"` },
-    { find: /(?<=:\s*"[^"]*)\bscanf\s*\(\s*"([^"\\]*)"/g, replace: (m, inner) => `scanf(\\"${inner}\\"` },
-    { find: /(?<=:\s*"[^"]*)\#include\s+"([^"\\]*)"/g, replace: (m, inner) => `#include \\"${inner}\\"` },
-    { find: /(?<=:\s*"[^"]*)=\s*"([^"\\]{1,60})"/g, replace: (m, inner) => `= \\"${inner}\\"` },
-  ];
-
-  let result = raw;
-  for (const { find, replace } of codePatterns) {
-    result = result.replace(find, replace);
-  }
-  return result;
-}
-
-// ─── Step 5: Normalise inconsistent arrow/symbol variants ────────────────────
-function normaliseSymbols(raw) {
-  return raw
-    .replace(/([A-Za-z])\u0305/g, "$1'")
-    .replace(/\u2192/g, '->')
-    .replace(/\u2190/g, '<-')
-    .replace(/\u21D2/g, '=>')
-    .replace(/\u2208/g, 'in')
-    .replace(/\bin\b(?=[\s,}])/g, '∈');
-}
-
-// ─── Step 6: Fix options object if Gemini used trailing commas ───────────────
-function fixTrailingCommas(raw) {
-  return raw
-    .replace(/,\s*}/g, '}')
-    .replace(/,\s*]/g, ']');
-}
-
-// ─── Master sanitiser ─────────────────────────────────────────────────────────
-export function sanitiseGeminiOutput(raw) {
-  const steps = [
-    ['stripCodeFence',              stripCodeFence],
-    ['fixLoneBackslashes',          fixLoneBackslashes],
-    ['fixRawNewlinesInStrings',     fixRawNewlinesInStrings],
-    ['fixUnescapedQuotesInCode',    fixUnescapedQuotesInCode],
-    ['normaliseSymbols',            normaliseSymbols],
-    ['fixTrailingCommas',           fixTrailingCommas],
-  ];
-
-  let current = raw;
-  const log = [];
-
-  for (const [name, fn] of steps) {
-    const before = current;
-    current = fn(current);
-    if (current !== before) log.push(`  [sanitiser] ${name} made changes`);
-  }
-
-  if (log.length > 0) {
-    console.log('[sanitiser] Applied fixes:\n' + log.join('\n'));
-  }
-
-  return current;
-}
-
-// ─── Parse with fallback to jsonrepair ────────────────────────────────────────
-export function parseGeminiJSON(raw, attempt = 1) {
-  const sanitised = sanitiseGeminiOutput(raw);
-
+  // Step 5: Parse with fallback
   try {
-    return JSON.parse(sanitised);
-  } catch (e1) {
-    console.warn(`[Gemini] Attempt ${attempt}: JSON parse error after sanitise: ${e1.message}`);
-
+    return JSON.parse(text);
+  } catch (e) {
+    // Attempt jsonrepair before aggressive recovery
     try {
-      const repaired = jsonrepair(sanitised);
-      const parsed = JSON.parse(repaired);
-      console.warn('[Gemini] Recovered via jsonrepair');
-      return parsed;
-    } catch (e2) {
-      throw new Error(
-        `[Gemini] Unparseable JSON after all recovery attempts.\nOriginal: ${e1.message}\nRepair: ${e2.message}`
-      );
+      const repaired = jsonrepair(text);
+      return JSON.parse(repaired);
+    } catch (re) {
+      console.warn(`[Sanitiser] Repair failed: ${re.message}. Text sample: ${text.substring(0, 100)}...`);
+      // Step 6: Aggressive recovery (question by question)
+      return aggressiveRecover(text, subject, e);
     }
   }
+}
+
+function fixTOCAndDiscrete(text) {
+  return text
+    // 1. Curly braces MUST NOT be raw in JSON string values.
+    // This regex carefully finds "..." strings and replaces { } inside them.
+    .replace(/"([^"\\]*(?:\\.[^"\\]*)*)"/g, (match, content) => {
+      if (content.includes('{') || content.includes('}')) {
+        const fixed = content.replace(/\{/g, '(').replace(/\}/g, ')');
+        return `"${fixed}"`;
+      }
+      return match;
+    })
+    // 2. Pipe characters in regex context → " or "
+    .replace(/\(([^)]*)\|([^)]*)\)/g, "($1 or $2)")
+    // 3. Mathematical symbols → English equivalents for safer JSON
+    .replace(/δ/g, "delta")
+    .replace(/∈/g, " in ")
+    .replace(/∉/g, " not in ")
+    .replace(/∀/g, "for all ")
+    .replace(/∃/g, "there exists ")
+    .replace(/∅/g, "empty set")
+    .replace(/⊆/g, " is subset of ")
+    .replace(/∩/g, " intersect ")
+    .replace(/∪/g, " union ")
+    .replace(/¬/g, "NOT ")
+    .replace(/∧/g, " AND ")
+    .replace(/∨/g, " OR ")
+    .replace(/→/g, " IMPLIES ")
+    .replace(/↔/g, " IFF ");
+}
+
+function generalCleanup(text) {
+  let cleaned = text
+    // Remove non-printable control characters (except newline/tab)
+    .replace(/[\x00-\x08\x0B\x0C\x0E-\x1F\x7F]/g, "")
+    // Fix unescaped backslashes that aren't part of a valid escape sequence
+    .replace(/\\(?!["\\/bfnrtu])/g, "\\\\")
+    // Fix trailing commas in objects or arrays
+    .replace(/,\s*([}\]])/g, "$1")
+    // Fix missing commas between objects
+    .replace(/\}\s*\{/g, "},{");
+
+  // Fix unescaped newlines inside string values
+  // We use a simplified regex that matches content between quotes
+  cleaned = cleaned.replace(/"([^"]*)\n([^"]*)"/g, (match, a, b) => `"${a} ${b}"`);
+
+  return cleaned;
+}
+
+function aggressiveRecover(text, subject, originalError) {
+  console.warn(`[Sanitiser] Generic parse failed for "${subject}", attempting question-by-question recovery...`);
+  
+  const recovered = [];
+  const searchKey = '"question_text"';
+  let pos = text.indexOf(searchKey);
+
+  while (pos !== -1) {
+    // 1. Backtrack to find the start of the object {
+    let startIdx = text.lastIndexOf('{', pos);
+    if (startIdx === -1) { pos = text.indexOf(searchKey, pos + 1); continue; }
+
+    // 2. Find the matching closing bracket }
+    let bracketCount = 0;
+    let endIdx = -1;
+    for (let i = startIdx; i < text.length; i++) {
+      if (text[i] === '{') bracketCount++;
+      else if (text[i] === '}') bracketCount--;
+
+      if (bracketCount === 0) {
+        endIdx = i + 1;
+        break;
+      }
+    }
+
+    if (endIdx !== -1) {
+      const block = text.substring(startIdx, endIdx);
+      try {
+        const repaired = jsonrepair(block);
+        recovered.push(JSON.parse(repaired));
+      } catch (err) {
+        console.warn(`[Sanitiser] Could not recover block at index ${startIdx} for ${subject}`);
+      }
+      // Move pos past this object to avoid re-finding the same "question_text" if nested
+      pos = text.indexOf(searchKey, endIdx);
+    } else {
+      pos = text.indexOf(searchKey, pos + 1);
+    }
+  }
+
+  if (recovered.length > 0) {
+    console.log(`[Sanitiser] ✓ Successfully recovered ${recovered.length} question(s) for "${subject}" via aggressive extraction`);
+    return recovered;
+  }
+
+  throw new Error(`[Sanitiser] Total parse failure for subject "${subject}": ${originalError.message}`);
 }

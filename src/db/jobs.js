@@ -139,7 +139,7 @@ export async function publishStagedQuestions(setNumber) {
 /**
  * Get the next set number that needs regeneration.
  */
-export async function getNextSetNumber(totalSets = 5) {
+export async function getNextSetNumber(totalSets = 2) {
   return withRetry(async () => {
     const sets = await prisma.mockSet.findMany({
       orderBy: { generated_date: 'asc' }
@@ -205,6 +205,11 @@ export async function cleanupStagedQuestions(setNumber) {
  * so old sets are fully replaced by fresh ones.
  */
 export async function purgeAllData() {
+  if (process.env.NODE_ENV === 'production' && process.env.ALLOW_PURGE_IN_PRODUCTION !== 'true') {
+    throw new Error(
+      'purgeAllData blocked in production. Set ALLOW_PURGE_IN_PRODUCTION=true to confirm.'
+    );
+  }
   return withRetry(async () => {
     console.log('[DB] Purging all existing data...');
     const deletedAttempts = await prisma.browserAttempt.deleteMany({});

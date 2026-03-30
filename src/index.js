@@ -8,6 +8,12 @@ import { startWorkerLoop } from './worker.js';
 import { connectRedis } from './cache/redis.js';
 import { calculateNextPublishAt } from './state.js';
 import { startKeepAlive } from './db/prisma.js';
+import {
+  getPublishHourUtc,
+  getPublishMinuteUtc,
+  utcScheduleToIstClockString,
+  getDeferPublishToSchedule
+} from './config/runtime.js';
 
 const PORT = parseInt(process.env.PORT || '3001', 10);
 
@@ -24,9 +30,17 @@ async function main() {
     // 1b. Start DB keep-alive pings (prevents Neon free-tier suspension)
     startKeepAlive();
 
-    // 2. Calculate next publish time
+    // 2. Calculate next publish time (matches PUBLISH_HOUR_UTC / PUBLISH_MINUTE_UTC)
     const nextPublish = calculateNextPublishAt();
-    console.log(`[Boot] Next publish at: ${nextPublish.toISOString()} (5:00 AM IST)`);
+    const ph = getPublishHourUtc();
+    const pm = getPublishMinuteUtc();
+    const ist = utcScheduleToIstClockString(ph, pm);
+    console.log(
+      `[Boot] Next publish at: ${nextPublish.toISOString()} (cron ${ph}:${String(pm).padStart(2, '0')} UTC ≈ ${ist} IST)`
+    );
+    if (getDeferPublishToSchedule()) {
+      console.log('[Boot] DEFER_PUBLISH_TO_SCHEDULE=true — wall-clock publish will promote staging');
+    }
 
     // 3. Setup BullMQ scheduler
     setupScheduler();

@@ -2,6 +2,8 @@
 // In-memory state tracking with getters/setters.
 // State transitions are logged and can be queried via /status endpoint.
 
+import { computeNextPublishDateUtc } from './config/runtime.js';
+
 const VALID_STATES = [
   'IDLE',
   'GENERATING',
@@ -69,17 +71,10 @@ export function setState(newState, metadata = {}) {
 }
 
 /**
- * Calculate next publish time (5:00 AM IST = 23:30 UTC)
+ * Calculate next publish time (UTC wall clock from PUBLISH_HOUR_UTC / PUBLISH_MINUTE_UTC).
  */
-export function calculateNextPublishAt() {
-  const now = new Date();
-  const next = new Date();
-  next.setUTCHours(23, 30, 0, 0);
-
-  if (now.getTime() >= next.getTime()) {
-    next.setUTCDate(next.getUTCDate() + 1);
-  }
-
+export function calculateNextPublishAt(now = new Date()) {
+  const next = computeNextPublishDateUtc(now);
   state.nextPublishAt = next.toISOString();
   return next;
 }

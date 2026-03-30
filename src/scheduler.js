@@ -8,6 +8,12 @@ import { publishQuestions, runGenerationCycle } from './worker.js';
 import { getState, setState } from './state.js';
 import cron from 'node-cron';
 import prisma from './db/prisma.js';
+import {
+  getPublishHourUtc,
+  getPublishMinuteUtc,
+  utcScheduleToIstClockString,
+  getDeferPublishToSchedule
+} from './config/runtime.js';
 
 let publishQueue = null;
 let generateQueue = null;
@@ -33,9 +39,7 @@ export function setupScheduler() {
     if (currentState.current === 'HOLDING' && currentState.questionsStaged > 0) {
       const success = await publishQuestions();
       if (success) {
-        // After publish, immediately start next generation cycle
-        console.log('[Scheduler] Publish complete. Starting next generation cycle...');
-        setTimeout(() => runGenerationCycle(), 5000);
+        console.log('[Scheduler] Publish complete. Worker is now idle.');
       }
     } else {
       console.log(`[Scheduler] Skipping publish — state is ${currentState.current}, staged: ${currentState.questionsStaged}`);
@@ -65,9 +69,21 @@ export function setupScheduler() {
   });
 
   // ─── Cron Schedule ──────────────────────────────────────────
-  // Publish at 23:30 UTC (5:00 AM IST) daily
-  const publishHour = process.env.PUBLISH_HOUR_UTC || '23';
-  const publishMinute = process.env.PUBLISH_MINUTE_UTC || '30';
+  // Wall clock in UTC (Render runs Node in UTC). Default 23:30 UTC = 05:00 IST.
+  // For 17:00 IST → set PUBLISH_HOUR_UTC=11 PUBLISH_MINUTE_UTC=30 on Render.
+  const publishHour = getPublishHourUtc();
+  const publishMinute = getPublishMinuteUtc();
+  const istClock = utcScheduleToIstClockString(publishHour, publishMinute);
+
+  if (getDeferPublishToSchedule()) {
+    console.log('[Scheduler] DEFER_PUBLISH_TO_SCHEDULE=true — staged sets publish on cron/manual only');
+  } else {
+    console.warn(
+      '[Scheduler] DEFER_PUBLISH_TO_SCHEDULE is off — worker auto-publishes after generation; ' +
+        'daily cron only runs if something is still in HOLDING (staged). ' +
+        'For a fixed wall-clock publish, set DEFER_PUBLISH_TO_SCHEDULE=true.'
+    );
+  }
 
   cron.schedule(`${publishMinute} ${publishHour} * * *`, async () => {
     console.log('[Scheduler] Cron triggered: adding publish job to queue');
@@ -92,7 +108,10 @@ export function setupScheduler() {
     }
   });
 
-  console.log(`[Scheduler] Cron set: publish at ${publishHour}:${publishMinute} UTC daily`);
+  console.log(
+    `[Scheduler] Cron set: ${publishHour}:${String(publishMinute).padStart(2, '0')} UTC daily ` +
+      `(≈ ${istClock} IST); service must stay running (Render: avoid spin-down or use Cron Job to hit /trigger)`
+  );
   console.log('[Scheduler] BullMQ queues initialized');
 
   return { publishQueue, generateQueue };

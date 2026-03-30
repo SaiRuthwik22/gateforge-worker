@@ -6,6 +6,7 @@ import { getState } from './state.js';
 import { getJobsForCycle } from './db/jobs.js';
 import { manualTrigger } from './scheduler.js';
 import { getRpdStats } from './generator/geminiClient.js';
+import { isProduction } from './config/runtime.js';
 
 /**
  * Create and configure the Fastify server
@@ -48,10 +49,14 @@ export function createServer() {
 
   // ─── POST /trigger ─────────────────────────────────────────
   app.post('/trigger', async (request, reply) => {
-    // Verify secret key
-    const secret = request.headers['x-trigger-secret'] || request.headers['authorization'];
     const expectedSecret = process.env.TRIGGER_SECRET_KEY;
+    if (isProduction() && !expectedSecret) {
+      return reply.status(503).send({
+        error: 'TRIGGER_SECRET_KEY must be set in production to use /trigger'
+      });
+    }
 
+    const secret = request.headers['x-trigger-secret'] || request.headers['authorization'];
     if (expectedSecret && secret !== expectedSecret && secret !== `Bearer ${expectedSecret}`) {
       return reply.status(403).send({ error: 'Invalid trigger secret' });
     }
