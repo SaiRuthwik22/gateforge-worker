@@ -5,14 +5,6 @@
  * Available Gemini models with their free-tier limits
  */
 export const MODELS = {
-  'gemini-2.5-pro': {
-    name: 'gemini-2.5-pro',
-    rpm: 5,
-    rpd: 50,
-    tpm: 250_000,
-    pacingDelayMs: 20_000,  // 3 requests per minute (20s gap, adaptive throttling will increase on errors)
-    safeRpd: 40             // 80% of 50 (combat Google's occasional drops)
-  },
   'gemini-2.5-flash': {
     name: 'gemini-2.5-flash',
     rpm: 10,
@@ -33,7 +25,7 @@ export const MODELS = {
 
 /**
  * Fallback chain when a model's RPD is exhausted
- * Pro → Flash → Flash-Lite
+ * Flash → Flash-Lite (no Pro — free tier only)
  */
 export const FALLBACK_CHAIN = [
   'gemini-2.5-flash',

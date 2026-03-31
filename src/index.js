@@ -1,18 +1,16 @@
 // ─── Worker Entry Point ─────────────────────────────────────────────────────
-// Starts HTTP server, initializes BullMQ scheduler, and launches worker loop.
+// Boots HTTP server, cron scheduler, and keep-alives. NO generation on startup.
 
 import 'dotenv/config';
 import { createServer } from './server.js';
 import { setupScheduler } from './scheduler.js';
-import { startWorkerLoop } from './worker.js';
 import { connectRedis } from './cache/redis.js';
 import { calculateNextPublishAt } from './state.js';
 import { startKeepAlive } from './db/prisma.js';
 import {
   getPublishHourUtc,
   getPublishMinuteUtc,
-  utcScheduleToIstClockString,
-  getDeferPublishToSchedule
+  utcScheduleToIstClockString
 } from './config/runtime.js';
 
 const PORT = parseInt(process.env.PORT || '3001', 10);
@@ -23,14 +21,14 @@ async function main() {
   console.log('╚══════════════════════════════════════════╝');
 
   try {
-    // 1. Connect to Redis
+    // 1. Connect to Redis (Upstash)
     await connectRedis();
     console.log('[Boot] Redis connected');
 
-    // 1b. Start DB keep-alive pings (prevents Neon free-tier suspension)
+    // 2. Start DB keep-alive pings (prevents Neon free-tier suspension)
     startKeepAlive();
 
-    // 2. Calculate next publish time (matches PUBLISH_HOUR_UTC / PUBLISH_MINUTE_UTC)
+    // 3. Calculate next publish time
     const nextPublish = calculateNextPublishAt();
     const ph = getPublishHourUtc();
     const pm = getPublishMinuteUtc();
@@ -38,39 +36,33 @@ async function main() {
     console.log(
       `[Boot] Next publish at: ${nextPublish.toISOString()} (cron ${ph}:${String(pm).padStart(2, '0')} UTC ≈ ${ist} IST)`
     );
-    if (getDeferPublishToSchedule()) {
-      console.log('[Boot] DEFER_PUBLISH_TO_SCHEDULE=true — wall-clock publish will promote staging');
-    }
 
-    // 3. Setup BullMQ scheduler
-    setupScheduler();
-    console.log('[Boot] BullMQ scheduler initialized');
+    // 4. Setup cron scheduler (checks for orphaned pipelines + registers cron)
+    await setupScheduler();
+    console.log('[Boot] Scheduler initialized');
 
-    // 4. Start HTTP server
+    // 5. Start HTTP server
     const server = createServer();
     await server.listen({ port: PORT, host: '0.0.0.0' });
     console.log(`[Boot] HTTP server listening on port ${PORT}`);
 
-    // 4b. Render Keep-Alive Self-Ping
+    // 6. Render Keep-Alive Self-Ping (14 min interval)
     const externalUrl = process.env.RENDER_EXTERNAL_URL || process.env.KEEP_ALIVE_URL;
     if (externalUrl) {
-      console.log(`[Boot] Setup keep-alive ping to ${externalUrl}/health every 14 mins`);
+      console.log(`[Boot] Self-ping → ${externalUrl}/health every 14 min`);
       setInterval(() => {
         fetch(`${externalUrl}/health`)
-          .then(res => console.log(`[Keep-Alive] Pinged ${externalUrl}/health. Status: ${res.status}`))
+          .then(res => console.log(`[Keep-Alive] Pinged. Status: ${res.status}`))
           .catch(err => console.error('[Keep-Alive] Self-ping failed:', err.message));
       }, 14 * 60 * 1000);
     } else {
-      console.log('[Boot] No RENDER_EXTERNAL_URL or KEEP_ALIVE_URL set. Self-ping disabled.');
+      console.log('[Boot] No RENDER_EXTERNAL_URL set. Self-ping disabled.');
     }
 
-    // 5. Launch worker loop (non-blocking)
-    console.log('[Boot] Launching worker loop...');
-    startWorkerLoop().catch(err => {
-      console.error('[Boot] Worker loop error:', err);
-    });
-
-    console.log('\n[Boot] ✓ GATEForge Worker fully started\n');
+    // ─── NO generation on boot ───────────────────────────────
+    console.log('\n[Boot] ✓ GATEForge Worker ready. Waiting for cron or manual trigger.');
+    console.log('[Boot] Trigger: GET /manual/trigger');
+    console.log('[Boot] Resume:  GET /manual/resume\n');
 
   } catch (err) {
     console.error('[Boot] Fatal error:', err);
@@ -79,14 +71,23 @@ async function main() {
 }
 
 // Graceful shutdown
-process.on('SIGTERM', async () => {
-  console.log('[Shutdown] SIGTERM received. Shutting down...');
+async function shutdown(signal) {
+  console.log(`[Shutdown] ${signal} received. Cleaning up...`);
+  try {
+    const { stopKeepAlive } = await import('./db/prisma.js');
+    const { disconnectRedis } = await import('./cache/redis.js');
+    stopKeepAlive();
+    await disconnectRedis();
+    const prisma = (await import('./db/prisma.js')).default;
+    await prisma.$disconnect();
+    console.log('[Shutdown] All connections closed.');
+  } catch (err) {
+    console.error('[Shutdown] Cleanup error:', err.message);
+  }
   process.exit(0);
-});
+}
 
-process.on('SIGINT', async () => {
-  console.log('[Shutdown] SIGINT received. Shutting down...');
-  process.exit(0);
-});
+process.on('SIGTERM', () => shutdown('SIGTERM'));
+process.on('SIGINT', () => shutdown('SIGINT'));
 
 main();

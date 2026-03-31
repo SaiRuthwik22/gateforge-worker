@@ -1,12 +1,13 @@
 // ─── Worker HTTP Server ─────────────────────────────────────────────────────
-// Lightweight Fastify server for health/status/jobs/trigger endpoints.
+// Lightweight Fastify server for health/status/trigger endpoints.
 
 import Fastify from 'fastify';
 import { getState } from './state.js';
 import { getJobsForCycle } from './db/jobs.js';
-import { manualTrigger } from './scheduler.js';
+import { isPipelineRunning, setPipelineRunning } from './scheduler.js';
+import { runDailyPipeline } from './worker.js';
+import { getProgress } from './progress.js';
 import { getRpdStats } from './generator/geminiClient.js';
-import { isProduction } from './config/runtime.js';
 
 /**
  * Create and configure the Fastify server
@@ -24,6 +25,7 @@ export function createServer() {
   // ─── GET /status ───────────────────────────────────────────
   app.get('/status', async () => {
     const state = getState();
+    const progress = await getProgress();
     return {
       state: state.current,
       currentSetNumber: state.currentSetNumber,
@@ -33,6 +35,8 @@ export function createServer() {
       nextPublishAt: state.nextPublishAt,
       cycleStartedAt: state.cycleStartedAt,
       error: state.error,
+      pipelineRunning: isPipelineRunning(),
+      progress: progress || null,
       rpdStats: getRpdStats()
     };
   });
@@ -47,29 +51,39 @@ export function createServer() {
     return { setNumber: state.currentSetNumber, jobs };
   });
 
-  // ─── POST /trigger ─────────────────────────────────────────
-  app.post('/trigger', async (request, reply) => {
-    const expectedSecret = process.env.TRIGGER_SECRET_KEY;
-    if (isProduction() && !expectedSecret) {
-      return reply.status(503).send({
-        error: 'TRIGGER_SECRET_KEY must be set in production to use /trigger'
-      });
+  // ─── GET /manual/trigger ────────────────────────────────────
+  // Browser-friendly manual trigger for testing
+  app.get('/manual/trigger', async (request, reply) => {
+    if (isPipelineRunning()) {
+      return reply.status(409).send({ error: 'Pipeline already running' });
     }
 
-    const secret = request.headers['x-trigger-secret'] || request.headers['authorization'];
-    if (expectedSecret && secret !== expectedSecret && secret !== `Bearer ${expectedSecret}`) {
-      return reply.status(403).send({ error: 'Invalid trigger secret' });
+    // Fire and forget — return immediately
+    setPipelineRunning(true);
+    runDailyPipeline(false).catch(err => {
+      console.error('[Trigger] Pipeline error:', err);
+    }).finally(() => {
+      setPipelineRunning(false);
+    });
+
+    return { triggered: true, message: 'Pipeline started' };
+  });
+
+  // ─── GET /manual/resume ────────────────────────────────────
+  // Resume interrupted pipeline
+  app.get('/manual/resume', async (request, reply) => {
+    if (isPipelineRunning()) {
+      return reply.status(409).send({ error: 'Pipeline already running' });
     }
 
-    const { action } = request.body || {};
-    if (!action || !['publish', 'regenerate'].includes(action)) {
-      return reply.status(400).send({
-        error: 'Invalid action. Must be "publish" or "regenerate"'
-      });
-    }
+    setPipelineRunning(true);
+    runDailyPipeline(true).catch(err => {
+      console.error('[Resume] Pipeline error:', err);
+    }).finally(() => {
+      setPipelineRunning(false);
+    });
 
-    const result = await manualTrigger(action);
-    return result;
+    return { triggered: true, message: 'Pipeline resuming from last checkpoint' };
   });
 
   // ─── GET /history ──────────────────────────────────────────

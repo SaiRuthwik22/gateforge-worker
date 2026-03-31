@@ -6,6 +6,24 @@ const prisma = new PrismaClient({
   log: process.env.NODE_ENV === 'development' ? ['warn', 'error'] : ['warn', 'error'],
 });
 
+/**
+ * Pre-warm the Neon connection before heavy operations
+ */
+export async function warmConnection() {
+  try {
+    await prisma.$queryRaw`SELECT 1`;
+    console.log('[Prisma] Connection warmed');
+  } catch (e) {
+    console.warn('[Prisma] Warm failed, reconnecting...', e.message);
+    try {
+      await prisma.$disconnect();
+      await prisma.$connect();
+      console.log('[Prisma] Reconnected after warm failure');
+    } catch (e2) {
+      console.error('[Prisma] Reconnect failed:', e2.message);
+    }
+  }
+}
 // Keep-alive: ping DB every 3 minutes to prevent Neon cold starts
 let keepAliveInterval = null;
 

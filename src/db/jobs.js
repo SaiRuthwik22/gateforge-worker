@@ -29,7 +29,7 @@ export async function updateJobStatus(jobId, { status, questionsGenerated, model
   if (modelUsed) data.model_used = modelUsed;
   if (errorLog) data.error_log = errorLog;
 
-  if (status === 'in_progress' && !data.started_at) {
+  if (status === 'in_progress') {
     data.started_at = new Date();
   }
   if (status === 'done' || status === 'failed') {
@@ -169,6 +169,15 @@ export async function getJobsForCycle(setNumber) {
 export async function getStagedCount(setNumber) {
   return withRetry(() => prisma.question.count({
     where: { set_number: setNumber, is_staged: true }
+  }));
+}
+
+/**
+ * Get the count of staged questions for a specific subject in a set
+ */
+export async function getStagedCountBySubject(setNumber, subjectCode) {
+  return withRetry(() => prisma.question.count({
+    where: { set_number: setNumber, subject: subjectCode, is_staged: true }
   }));
 }
 
